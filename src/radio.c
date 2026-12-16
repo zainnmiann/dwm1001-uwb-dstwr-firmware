@@ -33,6 +33,7 @@ static uint16_t     m_ant_rx;
 static uint32_t     m_txpwr;
 static bool         m_txpwr_otp;
 static uint8_t      m_prf;
+static uint16_t     m_read_cap = MAX_FRAME_LEN;
 
 /* ------------------------------------------------------------------------- */
 
@@ -428,6 +429,7 @@ int radio_rx_poll(radio_rx_t *rx)
         }
 
         rx->len = (uint16_t)(frame_len - FCS_LEN);
+        if (rx->len > m_read_cap) { rx->len = m_read_cap; }
         dwt_readrxdata(rx->buf, rx->len, 0);
         rx->rx_ts = read_rx_ts();
         return RADIO_RX_FRAME;
@@ -443,6 +445,11 @@ int radio_rx_poll(radio_rx_t *rx)
     dwt_write32bitreg(SYS_STATUS_ID, SYS_STATUS_ALL_RX_ERR);
     dwt_rxreset();
     return RADIO_RX_ERROR;
+}
+
+void radio_set_read_cap(uint16_t n)
+{
+    m_read_cap = (n == 0u || n > MAX_FRAME_LEN) ? (uint16_t)MAX_FRAME_LEN : n;
 }
 
 int radio_rx(radio_rx_t *rx, uint32_t timeout_us, bool delayed, uint32_t start_hi32)

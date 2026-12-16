@@ -102,14 +102,25 @@ uint32_t timing_tail_ns(const cfg_t *c, uint32_t air_ns)
     return (air_ns > shr) ? (air_ns - shr) : 0u;
 }
 
-uint32_t timing_len_poll  (const cfg_t *c) { (void)c; return POLL_LEN   - FCS_LEN; }
+/* The Poll is sized for the most data it may carry: every node budgets its
+ * frame and receive windows for the longest Poll the network can send. */
+uint32_t timing_len_poll  (const cfg_t *c) { return POLL_LEN - FCS_LEN + c->data_len; }
 uint32_t timing_len_resp  (const cfg_t *c) { (void)c; return RESP_LEN   - FCS_LEN; }
 uint32_t timing_len_report(const cfg_t *c) { (void)c; return REPORT_LEN - FCS_LEN; }
 uint32_t timing_len_final (const cfg_t *c) { return FINAL_LEN(c->resp_count) - FCS_LEN; }
 
 uint32_t timing_air_poll_ns(const cfg_t *c)
 {
-    return c->air.poll_ns ? c->air.poll_ns : timing_air_ns(c, timing_len_poll(c));
+    uint32_t model = timing_air_ns(c, timing_len_poll(c));
+
+    if (c->air.poll_ns == 0u)
+    {
+        return model;
+    }
+    /* A measured override is of the Poll without data; the data bytes' own
+     * air time still has to be added, or a longer Poll would be budgeted as
+     * if it were the short one. */
+    return c->air.poll_ns + (model - timing_air_ns(c, POLL_LEN - FCS_LEN));
 }
 uint32_t timing_air_resp_ns(const cfg_t *c)
 {

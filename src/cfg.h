@@ -17,6 +17,10 @@
 #define CFG_MAX_RESP            12u     /* resp_count range 2..12  */
 #define CFG_NAME_LEN            17u     /* 16 chars + NUL          */
 
+/* Tag-to-tag data: the most user bytes a Poll can carry in a standard
+ * 127-byte IEEE 802.15.4 frame (127 - the 17-byte Poll). proto.h checks it. */
+#define CFG_DATA_MAX            110u
+
 /* Sentinel written by cfg_defaults() for ant_delay_tx/rx. Section 8.1's
  * default for these is "calibrated", so it means "not yet calibrated":
  * radio.c substitutes the part's own OTP antenna delay when it sees it, and
@@ -49,6 +53,8 @@ typedef enum { IFACE_USB = 0, IFACE_UART = 1,
 #define OUT_MASK_DIAG           0x02u
 #define OUT_MASK_POSITION       0x04u
 #define OUT_MASK_RAW_TS         0x08u
+#define OUT_MASK_TAGDATA        0x20u   /**< data received from other tags ($TD) */
+#define OUT_MASK_NEIGHBOURS     0x40u   /**< tags heard in the last ~1 s ($NB)    */
 
 /* --- list entries -------------------------------------------------------- */
 typedef struct
@@ -98,7 +104,18 @@ typedef struct
     /* Network size */
     uint8_t  init_count;
     uint8_t  resp_count;
-    uint8_t  pad_b[2];
+    /* Tag-to-tag data. These two bytes were padding (pad_b[2]), which
+     * cfg_defaults() zeroes, so a configuration saved by an earlier build
+     * loads with the feature off and the struct size -- and therefore the
+     * stored configuration -- unchanged.
+     *   data_len   user bytes each Poll can carry, 0..CFG_DATA_MAX. Hashed
+     *              when non-zero: it lengthens the Poll, so every node must
+     *              size its frame and receive windows for it.
+     *   data_test  1 = fill every Poll with a numbered test pattern of
+     *              data_len bytes instead of the host's data (bench loss
+     *              measurement without a host on the sending tag). */
+    uint8_t  data_len;
+    uint8_t  data_test;
 
     /* Timing (microseconds) */
     uint32_t frame_dur_us;

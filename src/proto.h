@@ -17,7 +17,14 @@
  *   tau (32-bit, ps units)                     4      -    -    -     x
  *   Link quality (P_RX, P_FP, std noise)       3      -    -    -     x
  *   Configuration hash                         2      x    -    -     -
+ *   Tag-to-tag data (optional)          0..data_len  x    -    -     -
  *   FCS                                        2      x    x    x     x
+ *
+ * Tag-to-tag data is an extension, not part of the spec: when data_len > 0 an
+ * initiator may append up to data_len opaque bytes to its Poll, after the
+ * configuration hash. The receiver takes the count from the frame length, so
+ * the field has no length byte of its own. With data_len = 0 the Poll is
+ * byte-identical to the spec's.
  *
  * NOTE ON THE SPEC: the "Total at N_R = 4" row gives 17/25/44/23. Poll (17)
  * and Report (23) match the field matrix exactly; Resp and Final do not --
@@ -31,6 +38,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include "cfg.h"      /* CFG_DATA_MAX, for the frame-size check below */
 
 #define PROTO_VERSION           1u
 
@@ -71,7 +79,8 @@
 
 /* Poll --------------------------------------------------------------------- */
 #define POLL_IDX_CFG_HASH       (COMMON_LEN + 0u)       /* u16 */
-#define POLL_LEN                (COMMON_LEN + 2u + FCS_LEN)
+#define POLL_IDX_DATA           (COMMON_LEN + 2u)       /* u8[0..data_len] */
+#define POLL_LEN                (COMMON_LEN + 2u + FCS_LEN)   /* without data */
 
 /* Response ----------------------------------------------------------------- */
 #define RESP_IDX_SLOT           (COMMON_LEN + 0u)       /* u8  */
@@ -177,5 +186,8 @@ static inline int proto_hdr_ok(const uint8_t *b, uint32_t len, uint16_t pan)
     if (g_u16(b, MHR_IDX_PAN) != pan)                       { return 0; }
     return (MSG_VER(b[IDX_TYPEVER]) == PROTO_VERSION);
 }
+
+/* The largest Poll (with CFG_DATA_MAX data bytes) must fit a standard frame. */
+typedef char proto_poll_data_fits[((POLL_LEN + CFG_DATA_MAX) <= MAX_FRAME_LEN) ? 1 : -1];
 
 #endif /* PROTO_H_ */

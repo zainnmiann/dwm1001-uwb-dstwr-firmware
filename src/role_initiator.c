@@ -69,6 +69,29 @@ static bool     m_hash_mismatch_seen;
 
 static sync_t   m_sync;
 
+/* Tag-to-tag data this tag sends, loaded by the host with $DATA. m_td_age
+ * counts the Polls it has gone out in since it was loaded; past
+ * td_hold_polls() (about 1 s) it is dropped, so a host that stops updating
+ * makes its tag fall silent instead of repeating an old state forever. */
+static uint8_t  m_td[CFG_DATA_MAX];
+static uint8_t  m_td_len;
+static uint32_t m_td_age;
+static uint16_t m_td_test_seq;
+#define TD_HOLD_US              1000000u
+
+/* Neighbour table, one entry per frame index: which tag was last heard in
+ * that frame slot and in which of OUR superframes. A tag counts as present
+ * while it was heard within td_hold_polls() superframes (about 1 s). Filled
+ * from every Poll that passes decode_poll(), so it needs no data_len and no
+ * change on the air: it works on the plain protocol too. */
+typedef struct
+{
+    bool     seen;
+    uint16_t id;
+    uint32_t sfn;           /* our m_sync.sfn when last heard */
+} nb_t;
+static nb_t     m_nb[CFG_MAX_INIT];
+
 /* A Poll overheard by the watch armed at the end of our own frame, held until
  * the main loop has advanced the alarm. It cannot be applied where it is
  * received: sync_on_poll() adopts the absolute instant eq (9) predicts, and
@@ -106,7 +129,120 @@ static bool decode_poll(const radio_rx_t *rx, const cfg_t *c, uint8_t *m,
     *m   = g_u8 (rx->buf, IDX_FRAME_IDX);
     *sfn = g_u16(rx->buf, IDX_SFN);
     *src = g_u16(rx->buf, MHR_IDX_SRC);
+
+    if (*m < CFG_MAX_INIT && *src != c->node_id)
+    {
+        m_nb[*m].seen = true;
+        m_nb[*m].id   = *src;
+        m_nb[*m].sfn  = m_sync.sfn;
+    }
+
+    /* Tag-to-tag data: whatever follows the hash. Every path that hears a
+     * Poll comes through here, so data is delivered from all of them -- the
+     * ARMED window, the end-of-frame watch and the COLD listen. */
+    if (rx->len > (POLL_LEN - FCS_LEN) && *src != c->node_id)
+    {
+        app_stats()->td_rx++;
+        out_tag_data(*sfn, *src, *m, &rx->buf[POLL_IDX_DATA],
+                     (uint32_t)rx->len - (POLL_LEN - FCS_LEN));
+    }
     return true;
+}
+
+/* ------------------------------------------------------------------------- */
+
+bool app_tagdata_set(const uint8_t *d, uint32_t n)
+{
+    if (n > cfg()->data_len) { return false; }
+
+    if (n > 0u) { memcpy(m_td, d, n); }
+    m_td_len = (uint8_t)n;
+    m_td_age = 0;
+    app_stats()->td_set++;
+    return true;
+}
+
+/* How many of this tag's own Polls make up TD_HOLD_US: one goes out every
+ * rate_div superframes. */
+static uint32_t td_hold_polls(const cfg_t *c)
+{
+    uint32_t period = timing_superframe_us(c) * (uint32_t)(c->rate_div ? c->rate_div : 1u);
+    uint32_t n      = (period > 0u) ? (TD_HOLD_US + period - 1u) / period : 1u;
+
+    return (n > 0u) ? n : 1u;
+}
+
+/* Emit the tags heard within the hold window, once per own frame. */
+static void emit_neighbours(const cfg_t *c)
+{
+    nb_entry_t e[CFG_MAX_INIT];
+    uint32_t   hold = td_hold_polls(c) * (uint32_t)(c->rate_div ? c->rate_div : 1u);
+    uint32_t   k, n = 0;
+
+    if ((c->out_mask & OUT_MASK_NEIGHBOURS) == 0u)
+    {
+        return;
+    }
+    for (k = 0; k < CFG_MAX_INIT; k++)
+    {
+        uint32_t age;
+
+        if (!m_nb[k].seen) { continue; }
+        age = m_sync.sfn - m_nb[k].sfn;
+        if (age > hold)
+        {
+            m_nb[k].seen = false;       /* gone quiet: drop it */
+            continue;
+        }
+        e[n].frame_idx = (uint8_t)k;
+        e[n].id        = m_nb[k].id;
+        e[n].age       = (uint8_t)((age > 255u) ? 255u : age);
+        n++;
+    }
+    out_neighbours((uint16_t)m_sync.sfn, c->node_id, e, n);
+}
+
+/* Append this tag's data to the Poll in m_buf; returns the bytes added. */
+static uint32_t td_fill_poll(const cfg_t *c)
+{
+    uint8_t *d = &m_buf[POLL_IDX_DATA];
+    uint32_t i;
+
+    if (c->data_len == 0u)
+    {
+        return 0;
+    }
+
+    if (c->data_test)
+    {
+        /* Numbered pattern: sequence (u16 LE), then (seq + i) & 0xFF, so a
+         * receiver can count losses and check every byte. */
+        uint16_t seq = m_td_test_seq++;
+
+        for (i = 0; i < c->data_len; i++)
+        {
+            d[i] = (uint8_t)(seq + i);
+        }
+        d[0] = (uint8_t)seq;
+        if (c->data_len > 1u) { d[1] = (uint8_t)(seq >> 8); }
+        return c->data_len;
+    }
+
+    if (m_td_len == 0u)
+    {
+        return 0;
+    }
+    if (m_td_age >= td_hold_polls(c))
+    {
+        m_td_len = 0;
+        app_stats()->td_expired++;
+        return 0;
+    }
+    /* A shrunk data_len cannot strand a longer payload loaded earlier. */
+    i = (m_td_len <= c->data_len) ? m_td_len : c->data_len;
+    memcpy(d, m_td, i);
+    m_td_age++;
+    return i;
 }
 
 static void collect_resp(const radio_rx_t *rx, const cfg_t *c)
@@ -310,6 +446,7 @@ static void watch_peer_and_emit(const cfg_t *c, uint32_t poll_hi32,
     }
 
     emit_ranges(c, poll_tx, final_tx);
+    emit_neighbours(c);
 
     if (!armed)
     {
@@ -351,6 +488,7 @@ static void run_frame(const cfg_t *c)
     uint32_t final_hi32;
     uint32_t win_end;
     uint32_t s;
+    uint32_t td_n;
     radio_rx_t rx;
 
     m_resp_mask = 0;
@@ -360,8 +498,9 @@ static void run_frame(const cfg_t *c)
     proto_hdr(m_buf, m_seq++, c->pan_id, ADDR_BROADCAST, c->node_id,
               MSG_POLL, (uint16_t)m_sync.sfn, c->frame_index);
     p_u16(m_buf, POLL_IDX_CFG_HASH, cfg_hash(c));
+    td_n = td_fill_poll(c);
 
-    if (radio_tx_at(m_buf, (uint16_t)POLL_LEN, poll_hi32) != RADIO_TX_OK)
+    if (radio_tx_at(m_buf, (uint16_t)(POLL_LEN + td_n), poll_hi32) != RADIO_TX_OK)
     {
         app_stats()->tx_late++;
         /* No Poll went out, so there is no cycle to report -- but the flag is
@@ -379,6 +518,7 @@ static void run_frame(const cfg_t *c)
 
     poll_tx = radio_tx_ts_from_hi32(poll_hi32);
     app_stats()->polls_tx++;
+    if (td_n > 0u) { app_stats()->td_tx++; }
     app_stats()->frames++;
 
     /* --- RX_RESP: the Response group ------------------------------------- */
@@ -431,6 +571,7 @@ static void run_frame(const cfg_t *c)
          * output at all, so a consumer could not tell it from a hung node. The
          * every-slot-lost path below stamps bit2 on each line. */
         emit_ranges(c, poll_tx, 0);
+        emit_neighbours(c);
         return;
     }
 
@@ -472,6 +613,7 @@ static void run_frame(const cfg_t *c)
         app_stats()->tx_late++;
         radio_idle();
         emit_ranges(c, poll_tx, 0);
+        emit_neighbours(c);
         return;
     }
     radio_tx_wait();

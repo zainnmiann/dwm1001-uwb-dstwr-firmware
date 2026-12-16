@@ -18,8 +18,9 @@
 /** TX ring size; must be a power of two. Sized for the burst a full Report
  *  group produces at N_R = 12 before the line drains. */
 #define UART_TX_RING_SZ     4096u
-/** Longest accepted command line. $ANCHOR carries eight fields. */
-#define UART_RX_LINE_SZ     160u
+/** Longest accepted command line. 256: a $DATA command carrying CFG_DATA_MAX
+ *  bytes is 229 characters ("$DATA," + 220 hex digits + "*XX"). */
+#define UART_RX_LINE_SZ     256u
 
 void     uart_io_init(uint32_t baud);
 

@@ -54,6 +54,23 @@ void out_raw_ts(uint16_t sfn, uint16_t anchor_id,
                 uint64_t poll_tx, uint64_t poll_rx, uint64_t resp_tx,
                 uint64_t resp_rx, uint64_t final_tx, uint64_t final_rx);
 
+/** Tag-to-tag data heard in another tag's Poll, out_mask bit 5 ($TD).
+ *  @p src and @p frame_idx identify the sending tag, @p sfn its superframe. */
+void out_tag_data(uint16_t sfn, uint16_t src, uint8_t frame_idx,
+                  const uint8_t *data, uint32_t n);
+
+/** One neighbouring tag, for out_neighbours(). */
+typedef struct
+{
+    uint8_t  frame_idx;     /**< its frame index k                         */
+    uint16_t id;            /**< its node id                               */
+    uint8_t  age;           /**< superframes since last heard (0 = this one) */
+} nb_entry_t;
+
+/** The tags this tag has heard recently, out_mask bit 6 ($NB), once per
+ *  own frame: "$NB,<sfn>,0x<self>,<n>,<k>:0x<id>:<age>,...". */
+void out_neighbours(uint16_t sfn, uint16_t self, const nb_entry_t *e, uint32_t n);
+
 /** Local device time in microseconds, for the t_local_us field. */
 uint32_t out_local_us(void);
 

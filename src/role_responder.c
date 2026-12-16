@@ -312,6 +312,18 @@ void app_run_responder(void)
             continue;
         }
 
+        /* A responder needs only the Poll's header, never its tag-to-tag data,
+         * and the Poll-to-Response path is the tightest in the frame. Reading
+         * no further than the longest frame it does need (the Final) keeps a
+         * Poll carrying data from costing extra SPI time before the Response.
+         * Set every pass, so a resp_count changed over serial (which lengthens
+         * the Final) can never leave a stale cap truncating it. */
+        {
+            uint32_t need = FINAL_LEN(c->resp_count);
+            if (need < POLL_LEN) { need = POLL_LEN; }
+            radio_set_read_cap((uint16_t)(need - FCS_LEN));
+        }
+
         /* Section 10.2 "arm RX window for Final": while an exchange is open,
          * bound the wait with rx_timeout_us ("frame wait timeout per expected
          * message", section 8.1) instead of the idle slice, so a lost Final is
@@ -391,6 +403,15 @@ void app_run_listener(void)
         {
             case MSG_POLL:
                 app_stats()->polls_rx++;
+                /* Tag-to-tag data, so a listener can act as a gateway for it.
+                 * The listener does not check the config hash. */
+                if (rx.len > (POLL_LEN - FCS_LEN))
+                {
+                    app_stats()->td_rx++;
+                    out_tag_data(g_u16(rx.buf, IDX_SFN), g_u16(rx.buf, MHR_IDX_SRC),
+                                 g_u8(rx.buf, IDX_FRAME_IDX), &rx.buf[POLL_IDX_DATA],
+                                 (uint32_t)rx.len - (POLL_LEN - FCS_LEN));
+                }
                 break;
 
             case MSG_RESP:

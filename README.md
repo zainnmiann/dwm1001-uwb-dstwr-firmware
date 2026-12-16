@@ -345,6 +345,35 @@ schedule.
 
 ---
 
+## 6a. Tag-to-tag data (extension, fw 1.1)
+
+Each tag can append up to `data_len` bytes (0..110) to its Poll; every other
+tag hears it. Intended for sharing each ship's state and detected objects.
+With `data_len = 0` (the default) the Poll and the config hash are exactly as
+before, so this build interoperates with older nodes until the feature is on.
+
+| Item | Detail |
+|---|---|
+| `data_len` | 0..110, hashed when non-zero. Same on every tag **and anchor**. |
+| `resp_base_us` | Raise by the longer Poll's air time: 600 + 149 us at 110 bytes (6.8 Mb/s). |
+| `frame_dur_us` | Re-derive from `$TABLEB` after setting the two above. |
+| `out_mask` bit 5 (0x20) | Print data heard from other tags. |
+| `$DATA,<hex>` | Host loads the bytes its tag sends (max `data_len`). `$DATA` alone clears. Allowed while ranging. Repeated in every Poll; dropped after ~1 s without an update. |
+| `$TD,<sfn>,0x<src>,<frame>,<n>,<hex>,<t_us>` | Text output per Poll heard. BIN: record id 0x04, payload sfn u16, src u16, frame u8, t_us u32, n u8, data. |
+| `data_test` | 1 = fill each Poll with a numbered pattern (bench loss test, no host needed). Not hashed. |
+| `$STAT` | `td_tx`, `td_rx`, `td_set`, `td_expired`. |
+| `out_mask` bit 6 (0x40) | Neighbour list, once per own frame: `$NB,<sfn>,0x<self>,<n>,<k>:0x<id>:<age>,...` -- every tag heard in the last ~1 s, with superframes since last heard. Works with `data_len = 0` too. BIN record 0x05. |
+
+Anchors read only the Poll header (radio read capped at the Final's length),
+so the data costs them no SPI time before their Response. A listener node
+prints `$TD` too, so it can act as a gateway.
+
+`host/tag_data.py setup 110` applies `data_len`, `resp_base_us`, `frame_dur_us`
+and `out_mask` identically to each attached board; `listen --test` reports
+received rate, loss and bad bytes against the test pattern. At 110 bytes from
+9 other tags a tag forwards about 7 kB/s of data: use `out_format BIN` and a
+higher `uart_baud` (230400 or 460800) than 115200.
+
 ## 7. Not implemented
 
 Both omissions are exercises of permission the spec grants explicitly, not

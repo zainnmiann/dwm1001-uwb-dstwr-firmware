@@ -214,3 +214,6 @@ bool     radio_txpower_from_otp(void)      { return false; }
 uint16_t radio_ant_tx(void)                { return 0u; }
 uint16_t radio_ant_rx(void)                { return 0u; }
 uint32_t radio_part_id(void)               { return s_part_id; }
+/* Tag-data firmware caps how much of a frame is read over SPI; the harness
+ * copies whole frames, so the cap has nothing to do here. */
+void     radio_set_read_cap(uint16_t n)    { (void)n; }

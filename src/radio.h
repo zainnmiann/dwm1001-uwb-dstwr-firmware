@@ -62,6 +62,12 @@ bool     radio_rx_arm(uint32_t timeout_us, bool delayed, uint32_t start_hi32);
  *  RADIO_RX_PENDING until the DW1000 reports a frame, a timeout or an error. */
 int      radio_rx_poll(radio_rx_t *rx);
 
+/** Read at most @p n payload bytes of each received frame over SPI (default
+ *  MAX_FRAME_LEN, i.e. everything). rx->len then reports the bytes actually
+ *  read. A responder sets this to its longest needed frame so that a Poll
+ *  carrying tag-to-tag data costs it no extra SPI time before its Response. */
+void     radio_set_read_cap(uint16_t n);
+
 /** Transmit at an exact device time. @p len includes the two FCS bytes. */
 int      radio_tx_at(const uint8_t *buf, uint16_t len, uint32_t tx_hi32);
 void     radio_tx_wait(void);

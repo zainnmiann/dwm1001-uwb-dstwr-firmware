@@ -93,6 +93,8 @@ void out_fmt_dbm(char *dst, uint32_t n, int16_t dbm10)
 #define BIN_SYNC1   0x5Au
 #define BIN_ID_RNG  0x01u
 #define BIN_ID_POS  0x02u
+#define BIN_ID_TD   0x04u   /* 0x03 is taken by the CIR record on another branch */
+#define BIN_ID_NB   0x05u
 
 static uint8_t crc8(const uint8_t *d, uint32_t n)
 {
@@ -221,4 +223,135 @@ void out_raw_ts(uint16_t sfn, uint16_t anchor_id,
               (unsigned long long)poll_tx,  (unsigned long long)poll_rx,
               (unsigned long long)resp_tx,  (unsigned long long)resp_rx,
               (unsigned long long)final_tx, (unsigned long long)final_rx);
+}
+
+/* --- $TD: tag-to-tag data ------------------------------------------------ */
+
+void out_tag_data(uint16_t sfn, uint16_t src, uint8_t frame_idx,
+                  const uint8_t *data, uint32_t n)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    const cfg_t *c = cfg();
+    uint32_t     t_us;
+    uint32_t     i;
+
+    if ((c->out_mask & OUT_MASK_TAGDATA) == 0u || n == 0u)
+    {
+        return;
+    }
+    if (n > CFG_DATA_MAX) { n = CFG_DATA_MAX; }
+
+    t_us = out_local_us();
+
+    if (c->out_format == OUT_BIN)
+    {
+        /* sfn u16, src u16, frame u8, t_us u32, n u8, data[n]: at most 120 bytes. */
+        uint8_t  p[10u + CFG_DATA_MAX];
+        uint32_t o = 0;
+
+        p[o++] = (uint8_t)sfn;   p[o++] = (uint8_t)(sfn >> 8);
+        p[o++] = (uint8_t)src;   p[o++] = (uint8_t)(src >> 8);
+        p[o++] = frame_idx;
+        p[o++] = (uint8_t)t_us;  p[o++] = (uint8_t)(t_us >> 8);
+        p[o++] = (uint8_t)(t_us >> 16); p[o++] = (uint8_t)(t_us >> 24);
+        p[o++] = (uint8_t)n;
+        memcpy(&p[o], data, n);
+        o += n;
+        bin_emit(BIN_ID_TD, p, (uint8_t)o);
+        return;
+    }
+
+    {
+        /* Built by hand: 220 hex digits do not fit out_linef()'s 240-byte
+         * buffer once the other fields are added. */
+        char     line[96u + 2u * CFG_DATA_MAX];   /* JSON worst case ~309 */
+        int      o;
+        uint32_t room = sizeof(line);
+
+        if (c->out_format == OUT_JSON)
+        {
+            o = snprintf(line, room,
+                         "{\"t\":\"TD\",\"n\":%u,\"tag\":\"0x%04X\",\"frame\":%u,"
+                         "\"len\":%lu,\"data\":\"",
+                         sfn, src, frame_idx, (unsigned long)n);
+        }
+        else
+        {
+            o = snprintf(line, room, "TD,%u,0x%04X,%u,%lu,",
+                         sfn, src, frame_idx, (unsigned long)n);
+        }
+        if (o < 0) { return; }
+
+        for (i = 0; i < n && (uint32_t)o + 2u < room; i++)
+        {
+            line[o++] = hex[data[i] >> 4];
+            line[o++] = hex[data[i] & 0x0Fu];
+        }
+        line[o] = '\0';
+
+        if (c->out_format == OUT_JSON)
+        {
+            (void)snprintf(&line[o], room - (uint32_t)o, "\",\"t_us\":%lu}\r\n",
+                           (unsigned long)t_us);
+            uart_io_puts(line);
+        }
+        else
+        {
+            (void)snprintf(&line[o], room - (uint32_t)o, ",%lu", (unsigned long)t_us);
+            out_line(line);
+        }
+    }
+}
+
+/* --- $NB: neighbouring tags ---------------------------------------------- */
+
+void out_neighbours(uint16_t sfn, uint16_t self, const nb_entry_t *e, uint32_t n)
+{
+    const cfg_t *c = cfg();
+    uint32_t     i;
+
+    if ((c->out_mask & OUT_MASK_NEIGHBOURS) == 0u)
+    {
+        return;
+    }
+    if (n > CFG_MAX_INIT) { n = CFG_MAX_INIT; }
+
+    if (c->out_format == OUT_BIN)
+    {
+        /* sfn u16, self u16, n u8, then n x (frame u8, id u16, age u8). */
+        uint8_t  p[5u + 4u * CFG_MAX_INIT];
+        uint32_t o = 0;
+
+        p[o++] = (uint8_t)sfn;  p[o++] = (uint8_t)(sfn >> 8);
+        p[o++] = (uint8_t)self; p[o++] = (uint8_t)(self >> 8);
+        p[o++] = (uint8_t)n;
+        for (i = 0; i < n; i++)
+        {
+            p[o++] = e[i].frame_idx;
+            p[o++] = (uint8_t)e[i].id; p[o++] = (uint8_t)(e[i].id >> 8);
+            p[o++] = e[i].age;
+        }
+        bin_emit(BIN_ID_NB, p, (uint8_t)o);
+        return;
+    }
+
+    {
+        char line[40u + 16u * CFG_MAX_INIT];
+        int  o = snprintf(line, sizeof(line), "NB,%u,0x%04X,%lu", sfn, self, (unsigned long)n);
+
+        for (i = 0; i < n && o > 0 && (uint32_t)o < sizeof(line) - 16u; i++)
+        {
+            o += snprintf(&line[o], sizeof(line) - (uint32_t)o, ",%u:0x%04X:%u",
+                          e[i].frame_idx, e[i].id, e[i].age);
+        }
+        if (c->out_format == OUT_JSON)
+        {
+            /* Kept as the same compact text inside one JSON string. */
+            uart_io_printf("{\"t\":\"NB\",\"line\":\"%s\"}\r\n", line);
+        }
+        else
+        {
+            out_line(line);
+        }
+    }
 }

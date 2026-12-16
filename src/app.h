@@ -59,6 +59,12 @@ typedef struct
      * the Alarm drift and Duplicate index rows, which do say so explicitly). */
     uint32_t whole_frame_lost_run;      /* current consecutive run    */
     bool     whole_frame_lost_flag;     /* sticky, set at a run of 3  */
+
+    /* Tag-to-tag data. */
+    uint32_t td_tx;             /**< Polls sent carrying data                 */
+    uint32_t td_rx;             /**< Polls heard from other tags with data    */
+    uint32_t td_set;            /**< $DATA updates accepted from the host     */
+    uint32_t td_expired;        /**< host data dropped for being too old      */
 } stats_t;
 
 stats_t *app_stats(void);
@@ -78,6 +84,12 @@ void     app_request_resync(void);
 bool     app_take_resync(void);
 
 const sync_t *app_sync(void);
+
+/** Load the data this tag sends in its Polls (role INIT, data_len > 0).
+ *  @p n = 0 clears it. The data is repeated in every Poll until replaced, and
+ *  dropped once it is about 1 s old so a stalled host does not keep
+ *  broadcasting stale state. Returns false if @p n exceeds data_len. */
+bool app_tagdata_set(const uint8_t *d, uint32_t n);
 
 /** Section 10.1 / 10.2 / listener. None of these return. */
 void app_run_initiator(void);

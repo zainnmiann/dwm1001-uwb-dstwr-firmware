@@ -307,6 +307,8 @@ int cfg_validate(const cfg_t *c, const char **key, const char **reason)
                                                 { k = "pac_size";    r = "must be 8/16/32/64";  code = 2; goto out; }
 
     if (c->datarate > RATE_6800)                { k = "datarate";    r = "110/850/6800";        code = 2; goto out; }
+    if (c->data_len > CFG_DATA_MAX)             { k = "data_len";    r = "range 0..110";        code = 2; goto out; }
+    if (c->data_test > 1u)                      { k = "data_test";   r = "0 or 1";              code = 2; goto out; }
 
     /* Rule 5 */
     if (c->txpower_mode == TXP_MANUAL && c->txpower_reg == 0u)
@@ -411,6 +413,13 @@ static uint16_t cfg_hash_compute(const cfg_t *c)
     h = crc16(h, &c->guard_us,        sizeof(c->guard_us));
     h = crc16(h, &c->report_enable,   1);
 
+    /* Only when the feature is on, so data_len = 0 leaves the hash -- and
+     * interoperability with nodes running an earlier build -- unchanged. */
+    if (c->data_len != 0u)
+    {
+        h = crc16(h, &c->data_len, 1);
+    }
+
     return h;
 }
 
@@ -499,6 +508,7 @@ uint16_t cfg_hash(const cfg_t *c)
         uint16_t pan_id, preamble_len;
         uint8_t  channel, prf, preamble_code, pac_size;
         uint8_t  datarate, sfd_mode, init_count, resp_count, report_enable;
+        uint8_t  data_len;
         uint32_t frame_dur_us, resp_base_us, resp_pitch_us;
         uint32_t report_base_us, report_pitch_us, guard_us;
     };
@@ -521,6 +531,7 @@ uint16_t cfg_hash(const cfg_t *c)
     key.init_count      = c->init_count;
     key.resp_count      = c->resp_count;
     key.report_enable   = c->report_enable;
+    key.data_len        = c->data_len;
     key.frame_dur_us    = c->frame_dur_us;
     key.resp_base_us    = c->resp_base_us;
     key.resp_pitch_us   = c->resp_pitch_us;

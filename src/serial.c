@@ -16,7 +16,7 @@
 
 #include "nrf.h"
 
-#define FW_VERSION      "1.0.0"
+#define FW_VERSION      "1.1.0"     /* 1.1: tag-to-tag data */
 
 /* ------------------------------------------------------------------------- */
 /* Key table                                                                  */
@@ -53,6 +53,11 @@ static const key_t k_keys[] = {
     /* Network size */
     K ("init_count",      T_U8,      init_count,      1, CFG_MAX_INIT),
     K ("resp_count",      T_U8,      resp_count,      2, CFG_MAX_RESP),
+
+    /* Tag-to-tag data. data_len is hashed (when non-zero) and lengthens the
+     * Poll, so it is set like the timing keys: stopped, network-wide. */
+    K ("data_len",        T_U8,      data_len,        0, CFG_DATA_MAX),
+    KL("data_test",       T_BOOL,    data_test,       0, 1),
 
     /* Timing */
     K ("frame_dur_us",    T_U32,     frame_dur_us,    1000, 200000),
@@ -125,6 +130,8 @@ static void err(int code, const char *key, const char *reason)
 {
     out_linef("ERR,%d,%s,%s", code, key, reason);
 }
+
+static char *tok(char **p, char sep);
 
 static bool parse_u32(const char *s, uint32_t *out)
 {
@@ -284,6 +291,51 @@ static void cmd_stat(void)
     }
     out_linef("STAT,ranging,%u,rx_dropped,%lu",
               app_ranging() ? 1u : 0u, (unsigned long)uart_io_rx_dropped());
+    out_linef("STAT,td_tx,%lu,td_rx,%lu,td_set,%lu,td_expired,%lu,data_len,%u",
+              (unsigned long)s->td_tx, (unsigned long)s->td_rx,
+              (unsigned long)s->td_set, (unsigned long)s->td_expired, c->data_len);
+}
+
+/* $DATA,<hex>: the bytes this tag sends to the other tags in its Polls, as
+ * 2 hex digits per byte, at most data_len bytes. $DATA alone clears it.
+ * Accepted while ranging -- it is data, not configuration. */
+static int hexval(char ch)
+{
+    if (ch >= '0' && ch <= '9') { return ch - '0'; }
+    if (ch >= 'A' && ch <= 'F') { return ch - 'A' + 10; }
+    if (ch >= 'a' && ch <= 'f') { return ch - 'a' + 10; }
+    return -1;
+}
+
+static void cmd_data(char **p)
+{
+    const cfg_t *c = cfg();
+    char        *h = tok(p, ',');
+    uint8_t      d[CFG_DATA_MAX];
+    uint32_t     n = 0;
+
+    if (c->role != ROLE_INIT) { err(SERR_OUT_OF_RANGE, "DATA", "only a tag (role INIT) sends data"); return; }
+    if (c->data_len == 0u)    { err(SERR_OUT_OF_RANGE, "DATA", "data_len is 0"); return; }
+
+    if (h != NULL)
+    {
+        uint32_t len = (uint32_t)strlen(h);
+
+        if ((len & 1u) != 0u)          { err(SERR_OUT_OF_RANGE, "DATA", "odd number of hex digits"); return; }
+        if (len / 2u > c->data_len)    { err(SERR_OUT_OF_RANGE, "DATA", "longer than data_len"); return; }
+
+        for (n = 0; n < len / 2u; n++)
+        {
+            int hi = hexval(h[2u * n]);
+            int lo = hexval(h[2u * n + 1u]);
+
+            if (hi < 0 || lo < 0)      { err(SERR_OUT_OF_RANGE, "DATA", "not hex"); return; }
+            d[n] = (uint8_t)((hi << 4) | lo);
+        }
+    }
+
+    (void)app_tagdata_set(d, n);
+    out_linef("OK,DATA,%lu", (unsigned long)n);
 }
 
 static void cmd_table_a(void)
@@ -634,6 +686,7 @@ static void dispatch(char *payload)
     }
 
     if (strcmp(cmd, "ANCHOR") == 0)   { cmd_anchor(&p); return; }
+    if (strcmp(cmd, "DATA") == 0)     { cmd_data(&p);   return; }
     if (strcmp(cmd, "TAG") == 0)      { cmd_tag(&p);    return; }
 
     if (strcmp(cmd, "LIST") == 0)
