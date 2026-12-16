@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>UWB network simulator</title>
+<style>
+  :root { --bg:#f4f2ee; --panel:#fbfaf8; --ink:#2b2b2b; --mute:#7a7770; --line:#dcd8d0; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:13px/1.4 -apple-system, "Helvetica Neue", Arial, sans-serif; color:var(--ink); background:var(--bg); height:100vh; display:flex; flex-direction:column; }
+  header { padding:8px 14px; border-bottom:1px solid var(--line); display:flex; gap:18px; align-items:baseline; background:var(--panel); }
+  header h1 { font-size:15px; margin:0; font-weight:600; }
+  header .m { color:var(--mute); }
+  main { flex:1; display:flex; min-height:0; }
+  #mapwrap { flex:1; position:relative; min-width:0; }
+  #map { position:absolute; inset:0; width:100%; height:100%; cursor:grab; }
+  #legend { position:absolute; left:10px; bottom:10px; background:rgba(251,250,248,.92); border:1px solid var(--line); padding:6px 9px; color:var(--mute); font-size:12px; }
+  #legend label { margin-right:10px; cursor:pointer; color:var(--ink); }
+  aside { width:400px; border-left:1px solid var(--line); background:var(--panel); overflow-y:auto; padding:8px; }
+  .card { border:1px solid var(--line); border-radius:4px; padding:6px 8px; margin-bottom:6px; cursor:pointer; background:#fff; }
+  .card.sel { border-color:#8a8578; box-shadow:inset 3px 0 0 #8a8578; }
+  .card.off { opacity:.5; }
+  .card .h { display:flex; align-items:center; gap:6px; font-weight:600; }
+  .dot { width:10px; height:10px; border-radius:50%; display:inline-block; }
+  .row { color:var(--mute); margin-top:2px; }
+  .row b { color:var(--ink); font-weight:500; }
+  .chip { display:inline-block; padding:0 5px; margin:1px 2px 0 0; border-radius:3px; font-size:11px; color:#fff; }
+  .chip.miss { background:transparent !important; color:#a0504a; border:1px dashed #a0504a; }
+  .chip.extra { opacity:.55; }
+  footer { border-top:1px solid var(--line); background:var(--panel); padding:6px 14px; display:flex; gap:10px; align-items:center; }
+  footer button, footer select { font:inherit; padding:3px 10px; border:1px solid #c9c4ba; background:#fff; border-radius:3px; cursor:pointer; }
+  #tl { flex:1; position:relative; height:30px; }
+  #tlc { position:absolute; inset:0; width:100%; height:100%; }
+  #slider { position:absolute; inset:0; width:100%; opacity:0; cursor:pointer; margin:0; }
+  #clock { font-variant-numeric:tabular-nums; width:110px; }
+  #rep { white-space:pre; font:11px/1.35 Menlo, monospace; color:#444; display:none; position:absolute; right:10px; top:10px; max-height:80%; overflow:auto; background:rgba(251,250,248,.97); border:1px solid var(--line); padding:8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>UWB network simulator</h1>
+  <span id="sc" class="m"></span>
+  <span class="m">Real firmware on every board; everything below is what the boards printed, drawn over the true positions.</span>
+</header>
+<main>
+  <div id="mapwrap">
+    <canvas id="map"></canvas>
+    <div id="legend">
+      <label><input type="checkbox" id="showR" checked> ranging (tag→anchor)</label>
+      <label><input type="checkbox" id="showD" checked> tag data (tag→tag)</label>
+      <label><input type="checkbox" id="showL"> radio range</label>
+      <label><input type="checkbox" id="showB" checked> what the selected tag believes</label>
+      <label><input type="checkbox" id="showRep"> report</label>
+      <div>scroll = zoom, drag = pan, double-click = fit · click a tag card to select it</div>
+    </div>
+    <div id="rep"></div>
+  </div>
+  <aside id="cards"></aside>
+</main>
+<footer>
+  <button id="play">Pause</button>
+  <select id="speed">
+    <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
+    <option value="1" selected>1×</option><option value="2">2×</option>
+    <option value="4">4×</option><option value="8">8×</option>
+  </select>
+  <span id="clock"></span>
+  <div id="tl"><canvas id="tlc"></canvas><input id="slider" type="range" min="0" max="1000" value="0"></div>
+</footer>
+<script>
+const D = /*__DATA__*/null;
+const PAL = ["#4f6d8f","#b06c4f","#5f8a5f","#8a6fa3","#a8924a","#4f8f8f","#a3647d","#73804f",
+             "#7f6650","#5f6f8f","#9a5a5a","#5a8a76","#8f7a5a","#6a5a8a","#5a7a5a","#8a5a7a"];
+const N = D.names, R = D.roles, NB = D.P[N[0]].length;
+const tagIdx = D.tags.map(t => N.indexOf(t));
+const col = {}; D.tags.forEach((t, k) => col[t] = PAL[k % PAL.length]);
+let t = +((location.hash.match(/t=([\d.]+)/) || [])[1] || 0), playing = !/pause/.test(location.hash), speed = 1, sel = D.tags[0];
+document.getElementById("sc").textContent = `${D.scenario} · seed ${D.seed} · ${D.dur}s · ${D.tags.length} tags, ${D.anchors.length} anchors`;
+document.getElementById("rep").textContent = D.report;
+
+// ---------- view transform ----------
+const cv = document.getElementById("map"), cx = cv.getContext("2d");
+let view = {s: 1, ox: 0, oy: 0};
+function fit() {
+  let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+  for (const n of N) for (const p of D.P[n]) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
+  // ignore far excursions (one tag sailing 150 m away): fit the 95% box of anchors+tags at t=0..end
+  const W = cv.clientWidth, H = cv.clientHeight, pad = 50;
+  const s = Math.min((W - 2 * pad) / Math.max(x1 - x0, 1), (H - 2 * pad) / Math.max(y1 - y0, 1));
+  view = {s, ox: W / 2 - s * (x0 + x1) / 2, oy: H / 2 + s * (y0 + y1) / 2};
+}
+const X = p => view.ox + view.s * p[0], Y = p => view.oy - view.s * p[1];
+function resize() { const r = devicePixelRatio || 1; cv.width = cv.clientWidth * r; cv.height = cv.clientHeight * r; cx.setTransform(r, 0, 0, r, 0, 0); }
+cv.addEventListener("wheel", e => { e.preventDefault(); const k = Math.exp(-e.deltaY * 0.0015);
+  view.ox = e.offsetX - (e.offsetX - view.ox) * k; view.oy = e.offsetY - (e.offsetY - view.oy) * k; view.s *= k; }, {passive: false});
+let drag = null;
+cv.addEventListener("mousedown", e => drag = [e.clientX, e.clientY]);
+addEventListener("mouseup", () => drag = null);
+addEventListener("mousemove", e => { if (!drag) return; view.ox += e.clientX - drag[0]; view.oy += e.clientY - drag[1]; drag = [e.clientX, e.clientY]; });
+cv.addEventListener("dblclick", fit);
+
+// ---------- drawing ----------
+function grid() {
+  const W = cv.clientWidth, H = cv.clientHeight;
+  let step = 1; while (step * view.s < 40) step *= (String(step)[0] === "2" ? 2.5 : 2);
+  cx.strokeStyle = "#e6e2da"; cx.lineWidth = 1; cx.beginPath();
+  const xa = Math.floor(-view.ox / view.s / step) * step, xb = (W - view.ox) / view.s;
+  for (let x = xa; x <= xb; x += step) { cx.moveTo(X([x, 0]), 0); cx.lineTo(X([x, 0]), H); }
+  const ya = Math.floor((view.oy - H) / view.s / step) * step, yb = view.oy / view.s;
+  for (let y = ya; y <= yb; y += step) { cx.moveTo(0, Y([0, y])); cx.lineTo(W, Y([0, y])); }
+  cx.stroke();
+  cx.fillStyle = "#a09b90"; cx.font = "11px -apple-system"; cx.fillText(`grid ${step} m`, W - 70, 16);
+}
+const rgba = (hex, a) => { const v = parseInt(hex.slice(1), 16); return `rgba(${v >> 16},${(v >> 8) & 255},${v & 255},${a})`; };
+function pos(n, f) { const P = D.P[n], i = Math.min(Math.floor(f), NB - 1), j = Math.min(i + 1, NB - 1), u = f - i;
+  return [P[i][0] + (P[j][0] - P[i][0]) * u, P[i][1] + (P[j][1] - P[i][1]) * u]; }
+
+function draw() {
+  const f = t / D.dt, i = Math.min(Math.floor(f), NB - 1);
+  cx.clearRect(0, 0, cv.clientWidth, cv.clientHeight); grid();
+  if (document.getElementById("showL").checked) {
+    cx.strokeStyle = "#cfcabe"; cx.setLineDash([4, 4]); cx.lineWidth = 1;
+    for (const [a, b] of D.links[i] || []) { const pa = pos(N[a], f), pb = pos(N[b], f); cx.beginPath(); cx.moveTo(X(pa), Y(pa)); cx.lineTo(X(pb), Y(pb)); cx.stroke(); }
+    cx.setLineDash([]);
+  }
+  if (document.getElementById("showR").checked) {
+    for (const tg of D.tags) for (let k = 0; k < 3; k++) {
+      const b = D.rng[tg][i - k]; if (!b) continue; const pt = pos(tg, f);
+      cx.strokeStyle = rgba(col[tg], 0.28 - 0.08 * k); cx.lineWidth = 1;
+      for (const a of b) { const pa = pos(N[a], f); cx.beginPath(); cx.moveTo(X(pt), Y(pt)); cx.lineTo(X(pa), Y(pa)); cx.stroke(); }
+    }
+  }
+  if (document.getElementById("showD").checked) {
+    for (const rx of D.tags) for (let k = 0; k < 4; k++) {
+      const b = D.td[rx][i - k]; if (!b) continue; const pr = pos(rx, f);
+      for (const s of b) {
+        const ps = pos(N[s], f), u = ((f - (i - k)) / 4) % 1;   // a dot travelling sender→receiver
+        cx.strokeStyle = rgba(col[N[s]] || "#888", 0.55 - 0.12 * k); cx.lineWidth = 1.6;
+        cx.beginPath(); cx.moveTo(X(ps), Y(ps)); cx.lineTo(X(pr), Y(pr)); cx.stroke();
+        if (k === 0) { const q = [ps[0] + (pr[0] - ps[0]) * u, ps[1] + (pr[1] - ps[1]) * u];
+          cx.fillStyle = col[N[s]] || "#888"; cx.beginPath(); cx.arc(X(q), Y(q), 2.5, 0, 7); cx.fill(); }
+      }
+    }
+  }
+  // trails
+  for (const tg of D.tags) {
+    cx.strokeStyle = rgba(col[tg], 0.35); cx.lineWidth = 1.5; cx.beginPath();
+    for (let k = Math.max(0, i - 60); k <= i; k++) { const p = D.P[tg][k]; k === Math.max(0, i - 60) ? cx.moveTo(X(p), Y(p)) : cx.lineTo(X(p), Y(p)); }
+    cx.stroke();
+  }
+  // nodes
+  cx.font = "12px -apple-system"; cx.textBaseline = "middle";
+  N.forEach((n, k) => {
+    const p = pos(n, f), on = D.alive[n][i], x = X(p), y = Y(p);
+    if (R[k] === "RESP") {
+      cx.fillStyle = on ? "#55524c" : "#c8c4bb"; cx.fillRect(x - 6, y - 6, 12, 12);
+      cx.fillStyle = "#55524c"; cx.fillText(n, x + 9, y);
+    } else if (R[k] === "OBJ") {
+      cx.fillStyle = "#9b968b"; cx.beginPath(); cx.moveTo(x, y - 6); cx.lineTo(x + 6, y); cx.lineTo(x, y + 6); cx.lineTo(x - 6, y); cx.fill();
+      cx.fillStyle = "#8a857a"; cx.fillText(n, x + 8, y);
+    } else {
+      cx.lineWidth = 2;
+      if (on) { cx.fillStyle = col[n]; cx.beginPath(); cx.arc(x, y, n === sel ? 9 : 7, 0, 7); cx.fill();
+        if (n === sel) { cx.strokeStyle = "#2b2b2b"; cx.stroke(); } }
+      else { cx.strokeStyle = "#b0aba0"; cx.beginPath(); cx.arc(x, y, 7, 0, 7); cx.stroke(); }
+      cx.fillStyle = on ? "#2b2b2b" : "#a09b90"; cx.fillText(on ? n : n + " (off)", x + 11, y);
+    }
+  });
+  // what the selected tag has been told
+  if (document.getElementById("showB").checked && sel && D.seen[sel] && D.seen[sel][i]) {
+    for (const [src, v] of Object.entries(D.seen[sel][i])) {
+      const c = col[src] || "#888";
+      cx.strokeStyle = c; cx.lineWidth = 1.5; cx.setLineDash([3, 2]);
+      cx.beginPath(); cx.arc(X(v), Y(v), 12, 0, 7); cx.stroke(); cx.setLineDash([]);
+      cx.fillStyle = c; cx.fillText(`${src} as told to ${sel}`, X(v) + 14, Y(v) + 12);
+      for (const o of v[3]) { const xo = X([o[1], o[2]]), yo = Y([o[1], o[2]]);
+        cx.strokeStyle = c; cx.lineWidth = 1.5; cx.beginPath(); cx.moveTo(xo - 5, yo - 5); cx.lineTo(xo + 5, yo + 5); cx.moveTo(xo + 5, yo - 5); cx.lineTo(xo - 5, yo + 5); cx.stroke(); }
+    }
+  }
+}
+
+// ---------- cards ----------
+const cards = document.getElementById("cards");
+const cardEl = {};
+for (const tg of D.tags) {
+  const el = document.createElement("div"); el.className = "card";
+  el.onclick = () => { sel = tg; };
+  cards.appendChild(el); cardEl[tg] = el;
+}
+function chip(n, cls) { return `<span class="chip ${cls || ""}" style="background:${col[n] || "#888"}">${n}</span>`; }
+function updCards() {
+  const i = Math.min(Math.floor(t / D.dt), NB - 1), w = 10;
+  for (const tg of D.tags) {
+    const el = cardEl[tg], on = D.alive[tg][i];
+    el.className = "card" + (tg === sel ? " sel" : "") + (on ? "" : " off");
+    let nr = 0, anc = new Set(), errs = [], heard = {};
+    for (let k = Math.max(0, i - w + 1); k <= i; k++) {
+      for (const a of D.rng[tg][k]) { nr++; anc.add(a); }
+      if (D.err[tg][k] != null) errs.push(D.err[tg][k]);
+      for (const s of D.td[tg][k]) heard[N[s]] = (heard[N[s]] || 0) + 1;
+    }
+    const hz = anc.size ? nr / anc.size / (w * D.dt) : 0;
+    const e = errs.length ? (errs.reduce((a, b) => a + b, 0) / errs.length).toFixed(1) : "–";
+    const truthNb = new Set();
+    for (const [a, b] of D.links[i] || []) { if (N[a] === tg) truthNb.add(N[b]); if (N[b] === tg) truthNb.add(N[a]); }
+    const nbl = D.nb[tg][i];
+    let nbh = "";
+    if (nbl) { const have = new Set(nbl.map(k => N[k]));
+      for (const n of D.tags) { if (n === tg) continue;
+        if (have.has(n)) nbh += chip(n, truthNb.has(n) ? "" : "extra");
+        else if (truthNb.has(n)) nbh += chip(n, "miss"); } }
+    const hh = Object.keys(heard).sort().map(n => chip(n) + `<span style="color:#7a7770;font-size:11px">${(heard[n] / (w * D.dt)).toFixed(0)}/s</span> `).join("");
+    el.innerHTML = `<div class="h"><span class="dot" style="background:${col[tg]}"></span>${tg}<span style="font-weight:400;color:#7a7770">${on ? "" : " · powered off"}</span></div>
+      <div class="row">ranging <b>${anc.size}/${D.anchors.length}</b> anchors · <b>${hz.toFixed(1)} Hz</b> · |err| <b>${e} cm</b></div>
+      <div class="row">neighbours (its $NB list): ${nbh || (on ? "<i>none</i>" : "–")}</div>
+      <div class="row">data heard from: ${hh || "–"}</div>`;
+  }
+}
+
+// ---------- timeline ----------
+const tlc = document.getElementById("tlc"), tx = tlc.getContext("2d"), sl = document.getElementById("slider");
+function drawTL() {
+  const r = devicePixelRatio || 1, W = tlc.clientWidth, H = tlc.clientHeight;
+  tlc.width = W * r; tlc.height = H * r; tx.setTransform(r, 0, 0, r, 0, 0);
+  tx.fillStyle = "#ebe7df"; tx.fillRect(0, 12, W, 6);
+  tx.fillStyle = "#8a8578"; tx.fillRect(0, 12, W * t / D.dur, 6);
+  for (const ev of D.events) if (ev[2] !== "boot" || ev[0] > 0.5) {
+    const x = W * ev[0] / D.dur; tx.fillStyle = ev[2] === "power" ? "#a0504a" : "#6a6a6a"; tx.fillRect(x - 1, 4, 2, 22);
+  }
+  tx.fillStyle = "#2b2b2b"; tx.beginPath(); tx.arc(W * t / D.dur, 15, 6, 0, 7); tx.fill();
+}
+sl.oninput = () => { t = D.dur * sl.value / 1000; };
+document.getElementById("play").onclick = e => { playing = !playing; e.target.textContent = playing ? "Pause" : "Play"; };
+document.getElementById("speed").onchange = e => speed = +e.target.value;
+document.getElementById("showRep").onchange = e => document.getElementById("rep").style.display = e.target.checked ? "block" : "none";
+addEventListener("keydown", e => { if (e.code === "Space") { e.preventDefault(); document.getElementById("play").click(); } });
+
+let last = performance.now();
+function frame(now) {
+  const dt = (now - last) / 1000; last = now;
+  if (playing) { t += dt * speed; if (t >= D.dur) t = 0; sl.value = 1000 * t / D.dur; }
+  draw(); drawTL(); updCards();
+  document.getElementById("clock").textContent = `t = ${t.toFixed(1)} / ${D.dur} s`;
+  requestAnimationFrame(frame);
+}
+addEventListener("resize", () => { resize(); });
+if (!playing) document.getElementById("play").textContent = "Play";
+resize(); fit(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
